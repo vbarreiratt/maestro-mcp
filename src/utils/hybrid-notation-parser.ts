@@ -20,6 +20,7 @@ export interface ParsedNote {
   isChord: boolean;       // True if this represents multiple notes
   chordNotes: string[] | undefined;  // Array of individual note names if isChord
   chordMidiNotes: number[] | undefined; // Array of MIDI numbers if isChord
+  controlChanges?: Array<{cc: number, value: number}> | undefined; // CC parameters to send before note
 }
 
 export interface GlobalDefaults {
@@ -379,8 +380,50 @@ function parseRestNotation(
 }
 
 /**
+ * Parse CC parameters from notation string
+ * Format: {cc74:80,cc71:60,cc91:40}
+ * Returns extracted CCs and the cleaned notation string
+ */
+function parseCCParameters(noteStr: string): {
+  controlChanges: Array<{cc: number, value: number}>;
+  cleanNotation: string;
+} {
+  const controlChanges: Array<{cc: number, value: number}> = [];
+  let cleanNotation = noteStr;
+
+  // Find CC parameters in curly braces
+  const ccMatch = noteStr.match(/\{([^}]+)\}/);
+  if (ccMatch && ccMatch[1]) {
+    const ccContent = ccMatch[1];
+    cleanNotation = noteStr.replace(ccMatch[0], ''); // Remove CC part from notation
+
+    // Parse individual CC parameters: cc74:80,cc71:60
+    const ccPairs = ccContent.split(',');
+    for (const pair of ccPairs) {
+      const ccPairMatch = pair.trim().match(/^cc(\d+):(\d+)$/);
+      if (ccPairMatch && ccPairMatch[1] && ccPairMatch[2]) {
+        const ccNumber = parseInt(ccPairMatch[1], 10);
+        const ccValue = parseInt(ccPairMatch[2], 10);
+        
+        // Validate CC ranges
+        if (ccNumber >= 0 && ccNumber <= 127 && ccValue >= 0 && ccValue <= 127) {
+          controlChanges.push({ cc: ccNumber, value: ccValue });
+        } else {
+          logger.warn('Invalid CC parameter, ignoring', { ccNumber, ccValue, originalPair: pair });
+        }
+      } else {
+        logger.warn('Invalid CC syntax, ignoring', { originalPair: pair });
+      }
+    }
+  }
+
+  return { controlChanges, cleanNotation };
+}
+
+/**
  * Parse a single note or chord string with full hybrid notation support
  * Format: "A4:q@0.8.leg" or "[C3 E3 G3]:q@0.8.leg" or "[Cmaj7]:h@0.9"
+ * Extended format with CC: "A4:q@0.8.leg{cc74:80,cc71:60}"
  */
 function parseNoteString(
   noteStr: string, 
@@ -397,19 +440,29 @@ function parseNoteString(
   };
 
   try {
+    // First, extract CC parameters if present
+    const { controlChanges, cleanNotation } = parseCCParameters(noteStr);
+    
+    // Use cleaned notation for rest of parsing
+    const workingNotation = cleanNotation;
+    
     // Check if this is a rest/pause notation (r:duration or rest:duration)
-    const isRest = noteStr.toLowerCase().startsWith('r:') || noteStr.toLowerCase().startsWith('rest:');
+    const isRest = workingNotation.toLowerCase().startsWith('r:') || workingNotation.toLowerCase().startsWith('rest:');
     
     if (isRest) {
       // Handle rest/pause notation
-      return parseRestNotation(noteStr, globalDefaults, measureIndex, beatPosition);
+      const restNote = parseRestNotation(workingNotation, globalDefaults, measureIndex, beatPosition);
+      if (restNote && controlChanges.length > 0) {
+        restNote.controlChanges = controlChanges;
+      }
+      return restNote;
     }
     
     // Check if this is a chord (contains brackets)
-    const isChord = noteStr.includes('[') && noteStr.includes(']');
+    const isChord = workingNotation.includes('[') && workingNotation.includes(']');
     
     // Parse the notation: note:duration@velocity.articulation or [chord]:duration@velocity.articulation
-    let notePart = noteStr;
+    let notePart = workingNotation;
     let durationPart = '';
     let velocityPart = '';
     let articulationPart = '';
@@ -580,7 +633,8 @@ function parseNoteString(
       absoluteTime,
       isChord,
       chordNotes: isChord ? chordNotes : undefined,
-      chordMidiNotes: isChord ? chordMidiNotes : undefined
+      chordMidiNotes: isChord ? chordMidiNotes : undefined,
+      controlChanges: controlChanges.length > 0 ? controlChanges : undefined
     };
 
     logger.debug('Successfully parsed note', { ...context, parsedNote });

@@ -241,6 +241,19 @@ export class MCPToolsImpl {
       return;
     }
     
+    // Send CC messages before the note (if any)
+    if (parsedNote.controlChanges && parsedNote.controlChanges.length > 0) {
+      for (const cc of parsedNote.controlChanges) {
+        this.mensageiro.sendCC(cc.cc, cc.value, channel);
+        logger.debug('🎛️ Sent CC before note', { 
+          cc: cc.cc, 
+          value: cc.value, 
+          channel, 
+          note: parsedNote.note 
+        });
+      }
+    }
+    
     // Calculate actual MIDI note duration based on articulation
     // Articulation values: 0.0 = staccato, 1.0 = legato, 0.8 = default
     const articulatedDuration = this.calculateArticulatedDuration(durationMs, parsedNote.articulation, parsedNote.isChord);
